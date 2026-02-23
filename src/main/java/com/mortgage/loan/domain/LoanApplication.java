@@ -1,9 +1,13 @@
 package com.mortgage.loan.domain;
 
+import com.mortgage.loan.domain.event.LoanApprovedEvent;
+import com.mortgage.loan.domain.event.LoanRejectedEvent;
+import com.mortgage.loan.domain.event.LoanSubmittedEvent;
+import com.mortgage.shared.domain.DomainEvent;
+
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.util.Objects;
-import java.util.UUID;
+import java.util.*;
 
 public final class LoanApplication {
 
@@ -16,6 +20,7 @@ public final class LoanApplication {
     private final LoanStatus status;
     private final BigDecimal interestRate; // null until PRICED
     private final int version;
+    private final List<DomainEvent> domainEvents;
 
     private LoanApplication(
             UUID id,
@@ -24,7 +29,8 @@ public final class LoanApplication {
             Property property,
             LoanStatus status,
             BigDecimal interestRate,
-            int version) {
+            int version,
+            List<DomainEvent> domainEvents) {
 
         this.id = Objects.requireNonNull(id);
         this.customerId = Objects.requireNonNull(customerId);
@@ -33,6 +39,9 @@ public final class LoanApplication {
         this.status = Objects.requireNonNull(status);
         this.interestRate = interestRate;
         this.version = version;
+        this.domainEvents = domainEvents == null
+                ? List.of()
+                : List.copyOf(domainEvents);
     }
 
     // ===== Factory Method =====
@@ -52,7 +61,8 @@ public final class LoanApplication {
                 property,
                 LoanStatus.DRAFT,
                 null,
-                0
+                0,
+                List.of()
         );
     }
 
@@ -83,17 +93,20 @@ public final class LoanApplication {
 
     public LoanApplication submit() {
         ensureStatus(LoanStatus.DRAFT);
-        return nextState(LoanStatus.SUBMITTED, interestRate);
+
+        LoanSubmittedEvent event = new LoanSubmittedEvent(this.id);
+
+        return nextState(LoanStatus.SUBMITTED, interestRate, List.of(event));
     }
 
     public LoanApplication passEligibility() {
         ensureStatus(LoanStatus.SUBMITTED);
-        return nextState(LoanStatus.ELIGIBILITY_PASSED, interestRate);
+        return nextState(LoanStatus.ELIGIBILITY_PASSED, interestRate, List.of());
     }
 
     public LoanApplication approveCredit() {
         ensureStatus(LoanStatus.ELIGIBILITY_PASSED);
-        return nextState(LoanStatus.CREDIT_APPROVED, interestRate);
+        return nextState(LoanStatus.CREDIT_APPROVED, interestRate, List.of());
     }
 
     public LoanApplication applyPricing(BigDecimal newInterestRate) {
@@ -103,22 +116,35 @@ public final class LoanApplication {
             throw new IllegalArgumentException("Interest rate must be positive");
         }
 
-        return nextState(LoanStatus.PRICED, newInterestRate);
+        return nextState(LoanStatus.PRICED, newInterestRate, List.of());
     }
 
     public LoanApplication approve() {
         ensureStatus(LoanStatus.PRICED);
-        return nextState(LoanStatus.APPROVED, interestRate);
+
+        LoanApprovedEvent event = new LoanApprovedEvent(this.id);
+
+        return nextState(LoanStatus.APPROVED, interestRate, List.of(event));
     }
 
     public LoanApplication reject() {
         if (status == LoanStatus.APPROVED || status == LoanStatus.DISBURSED) {
             throw new IllegalStateException("Cannot reject after approval or disbursement");
         }
-        return nextState(LoanStatus.REJECTED, interestRate);
+
+        LoanRejectedEvent event = new LoanRejectedEvent(this.id);
+
+        return nextState(LoanStatus.REJECTED, interestRate, List.of(event));
     }
 
-    private LoanApplication nextState(LoanStatus newStatus, BigDecimal rate) {
+    private LoanApplication nextState(
+            LoanStatus newStatus,
+            BigDecimal rate,
+            List<DomainEvent> newEvents) {
+
+        List<DomainEvent> combined = new ArrayList<>(this.domainEvents);
+        combined.addAll(newEvents);
+
         return new LoanApplication(
                 id,
                 customerId,
@@ -126,7 +152,27 @@ public final class LoanApplication {
                 property,
                 newStatus,
                 rate,
-                version + 1
+                version + 1,
+                combined
+        );
+    }
+
+    // ===== Events API =====
+
+    public List<DomainEvent> getDomainEvents() {
+        return List.copyOf(domainEvents);
+    }
+
+    public LoanApplication clearEvents() {
+        return new LoanApplication(
+                id,
+                customerId,
+                loanAmount,
+                property,
+                status,
+                interestRate,
+                version,
+                List.of()
         );
     }
 
